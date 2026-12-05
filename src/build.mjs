@@ -159,6 +159,7 @@ ${verify}
 <meta name="twitter:card" content="summary_large_image">
 <meta name="theme-color" content="#0e9f6e">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="alternate" type="application/rss+xml" title="${esc(config.title)}" href="/rss.xml">
 <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
 <link rel="stylesheet" href="/style.css">
@@ -320,12 +321,33 @@ function withToc(html) {
   return { html: out, toc };
 }
 
+// 관련 글: 제목·설명에 겹치는 낱말, 본문 상호 링크, 같은 시리즈·카테고리로 점수를 매겨 고른다.
+// 생활 이슈 글은 금방 묵으므로, 이슈 글끼리보다 오래 읽히는 일반 글로 연결되도록 점수를 낮춘다.
+const STOP = new Set(["알짜당", "정리", "방법", "총정리", "확인", "조건", "기준", "얼마", "언제", "있습니다", "합니다", "정리했습니다", "2026", "2027", "2026년", "2027년"]);
+const words = (s) => new Set(String(s).split(/[^0-9A-Za-z가-힣]+/)
+  .map((w) => w.replace(/(으로|에서|까지|부터|은|는|이|가|을|를|의|에|와|과|로|도|만)$/, ""))
+  .filter((w) => w.length >= 2 && !STOP.has(w)));
+for (const p of posts) p._words = words(`${p.title} ${p.description}`);
+function relatedPosts(p, n) {
+  const isIssue = (o) => o.category === "생활 이슈";
+  const scored = posts.filter((o) => o !== p).map((o) => {
+    let s = [...p._words].filter((w) => o._words.has(w)).length;
+    if (p.body.includes(`/posts/${o.slug}/`) || o.body.includes(`/posts/${p.slug}/`)) s += 3;
+    if (p.series && o.series === p.series) s += 3;
+    if (o.category === p.category) s += 1;
+    if (isIssue(o)) s -= isIssue(p) ? 1.5 : 1;
+    return { o, s };
+  });
+  return scored.sort((a, b) => b.s - a.s || b.o.date.localeCompare(a.o.date)).slice(0, n).map((x) => x.o);
+}
+
 // 글
 for (const [i, p] of posts.entries()) {
   const prev = posts[i + 1];
   const next = posts[i - 1];
   const sameCat = posts.filter((o) => o !== p && o.category === p.category);
-  const related = [...sameCat, ...posts.filter((o) => o !== p && o.category !== p.category)].slice(0, 3);
+  const related = relatedPosts(p, 6);
+  const series = p.series ? posts.filter((o) => o.series === p.series).sort((a, b) => a.date.localeCompare(b.date)) : [];
   const { html, toc } = withToc(md(p.body));
   const image = `/thumbs/${p.slug}.png`;
   write(image, svgToPng(ogSvg({
@@ -350,6 +372,7 @@ for (const [i, p] of posts.entries()) {
   <div class="wrap narrow">
     ${toc.length >= 3 ? `<nav class="toc" aria-label="목차"><p class="toc-title">이 글의 순서</p><ol>${toc.map((t) => `<li><a href="#${t.id}">${t.html}</a></li>`).join("")}</ol></nav>` : ""}
     <div class="content">${html}</div>
+    ${series.length > 1 ? `<nav class="series" aria-label="${esc(p.series)} 모아보기"><p class="toc-title">${esc(p.series)} 모아보기</p><ol>${series.map((o) => `<li>${o === p ? `<strong>${esc(o.title)}</strong>` : `<a href="/posts/${o.slug}/">${esc(o.title)}</a>`}</li>`).join("")}</ol></nav>` : ""}
     <div class="byline">
       ${LOGO_MARK}
       <div><strong>${esc(config.author)}</strong><span>꼼꼼히 확인한 생활 정보 중 알짜만 골라 전합니다.</span></div>
@@ -527,12 +550,45 @@ write("404.html", layout({
 }));
 
 // sitemap, robots, ads.txt
-const urls = ["/", ...pages.map((p) => `/${p.slug}/`), ...(calcs.length ? ["/calculators/"] : []), ...calcs.map((c) => `/calculators/${c.slug}/`), ...posts.map((p) => `/posts/${p.slug}/`)];
+// lastmod: 글은 updated(없으면 date), 계산기는 요율 점검일, 홈은 가장 최근 글 날짜. 고정 페이지는 날짜를 넣지 않는다.
+const postMod = (p) => p.updated || p.date;
+const latest = posts.map(postMod).sort().at(-1);
+const entries = [
+  { u: "/", mod: latest },
+  ...pages.map((p) => ({ u: `/${p.slug}/`, mod: p.updated })),
+  ...(calcs.length ? [{ u: "/calculators/", mod: RATES_CHECKED }] : []),
+  ...calcs.map((c) => ({ u: `/calculators/${c.slug}/`, mod: c.updated && c.updated > RATES_CHECKED ? c.updated : RATES_CHECKED })),
+  ...posts.map((p) => ({ u: `/posts/${p.slug}/`, mod: postMod(p) })),
+];
 write("sitemap.xml", `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-${urls.map((u) => `  <url><loc>${siteUrl}${u}</loc></url>`).join("\n")}
+${entries.map(({ u, mod }) => `  <url><loc>${siteUrl}${u}</loc>${mod ? `<lastmod>${mod}</lastmod>` : ""}</url>`).join("\n")}
 </urlset>
 `);
+// RSS: 네이버 서치어드바이저에 제출하면 새 글이 더 빨리 수집된다. 최근 글 30개.
+const rssDate = (d) => new Date(`${d}T09:00:00+09:00`).toUTCString();
+write("rss.xml", `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">
+<channel>
+<title>${esc(config.title)}</title>
+<link>${siteUrl}/</link>
+<description>${esc(config.description)}</description>
+<language>ko</language>
+<atom:link href="${siteUrl}/rss.xml" rel="self" type="application/rss+xml"/>
+${latest ? `<lastBuildDate>${rssDate(latest)}</lastBuildDate>` : ""}
+${posts.slice(0, 30).map((p) => `<item>
+<title>${esc(p.title)}</title>
+<link>${siteUrl}/posts/${p.slug}/</link>
+<guid isPermaLink="true">${siteUrl}/posts/${p.slug}/</guid>
+<description>${esc(p.description)}</description>
+<category>${esc(p.category)}</category>
+<pubDate>${rssDate(p.date)}</pubDate>
+</item>`).join("\n")}
+</channel>
+</rss>
+`);
+// IndexNow 소유 확인 키 파일 (배포 뒤 src/indexnow.mjs가 바뀐 주소를 네이버·빙에 알린다)
+if (config.indexNowKey) write(`${config.indexNowKey}.txt`, config.indexNowKey);
 write("robots.txt", `User-agent: *\nAllow: /\n\nSitemap: ${siteUrl}/sitemap.xml\n`);
 if (config.adsenseClient) {
   write("ads.txt", `google.com, ${config.adsenseClient.replace(/^ca-/, "")}, DIRECT, f08c47fec0942fa0\n`);

@@ -30,6 +30,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       deployed: ${{ steps.gate.outputs.due }}
+      changed: ${{ steps.changed.outputs.urls }}
     steps:
       - uses: actions/checkout@v4
 
@@ -49,6 +50,12 @@ jobs:
         run: npm ci
       - if: steps.gate.outputs.due == 'true'
         run: npm run build
+      # 배포 전 사이트맵과 비교해 새로 생기거나 고친 주소를 모은다 (배포 뒤 IndexNow로 알림).
+      - id: changed
+        if: steps.gate.outputs.due == 'true'
+        run: |
+          curl -fsS https://aljjadang.com/sitemap.xml -o /tmp/old-sitemap.xml || : > /tmp/old-sitemap.xml
+          echo "urls=$(node src/indexnow.mjs diff /tmp/old-sitemap.xml dist/sitemap.xml)" >> "$GITHUB_OUTPUT"
       - if: steps.gate.outputs.due == 'true'
         uses: actions/upload-pages-artifact@v3
         with:
@@ -64,3 +71,18 @@ jobs:
     steps:
       - id: deployment
         uses: actions/deploy-pages@v4
+
+  # 새 글·고친 글 주소를 네이버·빙에 바로 알린다. 실패해도 배포에는 영향 없음.
+  indexnow:
+    needs: [build, deploy]
+    if: needs.build.outputs.changed != ''
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node src/indexnow.mjs send "${{ needs.build.outputs.changed }}"
