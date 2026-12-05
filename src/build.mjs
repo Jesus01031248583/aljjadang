@@ -475,6 +475,16 @@ if (calcs.length) {
 const [featured, ...rest] = posts;
 write("index.html", layout({
   pathName: "/",
+  // 구글 검색 결과 위쪽의 사이트 이름(도메인 대신 '알짜당')은 홈페이지의 WebSite 구조화 데이터를 보고 정한다.
+  jsonLd: {
+    "@context": "https://schema.org",
+    "@type": "WebSite",
+    name: config.title,
+    alternateName: ["aljjadang", "aljjadang.com"],
+    url: `${siteUrl}/`,
+    inLanguage: "ko",
+    publisher: { "@type": "Organization", name: config.title, url: `${siteUrl}/`, logo: `${siteUrl}/og-image.png` },
+  },
   body: `
 <h1 class="sr-only">${esc(config.title)} - ${esc(config.tagline)}</h1>
 <section class="intro">
